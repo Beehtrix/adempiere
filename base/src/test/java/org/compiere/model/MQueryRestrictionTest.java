@@ -113,4 +113,48 @@ class MQueryRestrictionTest
 		query.addRestriction("EXTRACT(MONTH FROM Name)", "=", Integer.valueOf(1));
 		assertEquals("(EXTRACT(MONTH FROM C_BPartner.Name)=1)", query.getWhereClause(true));
 	}
+
+	@Test
+	void preservesTypedLiterals()
+	{
+		MQuery query = new MQuery("C_Invoice");
+		query.addRestriction("COALESCE(DateInvoiced, DATE '2020-01-01')", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_Invoice.DateInvoiced, DATE '2020-01-01')=1)", query.getWhereClause(true));
+		query = new MQuery("C_Invoice");
+		query.addRestriction("COALESCE(DateInvoiced, TIMESTAMP '2020-01-01 00:00:00')", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_Invoice.DateInvoiced, TIMESTAMP '2020-01-01 00:00:00')=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void copiesSqlCommentsBeforeScanningQuotedText()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("/* it's */ Name || 'x'", "=", Integer.valueOf(1));
+		assertEquals("(/* it's */ C_BPartner.Name || 'x'=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("-- it's\nName || 'x'", "=", Integer.valueOf(1));
+		assertEquals("(-- it's\nC_BPartner.Name || 'x'=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesQuotedCastTargetType()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("CAST(C_BPartner.AD_User_ID AS \"int4\")", "=", Integer.valueOf(1));
+		assertEquals("(CAST(C_BPartner.AD_User_ID AS \"int4\")=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesCompletePostgresCastType()
+	{
+		MQuery query = new MQuery("C_Invoice");
+		query.addRestriction("GrandTotal::double precision", "=", Integer.valueOf(1));
+		assertEquals("(C_Invoice.GrandTotal::double precision=1)", query.getWhereClause(true));
+		query = new MQuery("C_Invoice");
+		query.addRestriction("GrandTotal::double precision + TaxAmt", "=", Integer.valueOf(1));
+		assertEquals("(C_Invoice.GrandTotal::double precision + C_Invoice.TaxAmt=1)", query.getWhereClause(true));
+		query = new MQuery("C_Invoice");
+		query.addRestriction("DateInvoiced::timestamp with time zone", "=", Integer.valueOf(1));
+		assertEquals("(C_Invoice.DateInvoiced::timestamp with time zone=1)", query.getWhereClause(true));
+	}
 }

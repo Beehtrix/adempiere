@@ -1266,6 +1266,22 @@ class Restriction  implements Serializable
 		for (int i = 0; i < len; )
 		{
 			char c = columnName.charAt(i);
+			if (c == '/' && i + 1 < len && columnName.charAt(i + 1) == '*')
+			{
+				int j = scanBlockComment(columnName, i);
+				sb.append(columnName, i, j);
+				i = j;
+				continue;
+			}
+			if (c == '-' && i + 1 < len && columnName.charAt(i + 1) == '-')
+			{
+				int j = i + 2;
+				while (j < len && columnName.charAt(j) != '\n' && columnName.charAt(j) != '\r')
+					j++;
+				sb.append(columnName, i, j);
+				i = j;
+				continue;
+			}
 			if (c == '\'' || c == '"')
 			{
 				int j = scanQuoted(columnName, i, c);
@@ -1273,11 +1289,18 @@ class Restriction  implements Serializable
 				{
 					int k = skipWhitespace(columnName, j);
 					char next = k < len ? columnName.charAt(k) : '\0';
-					if (!hasQualifierBefore(columnName, i) && next != '.' && next != '(')
+					if (!hasQualifierBefore(columnName, i) && next != '.' && next != '('
+							&& castTypeDepths.isEmpty())
 						sb.append(tableName).append('.');
 				}
 				sb.append(columnName, i, j);
 				i = j;
+				continue;
+			}
+			if (c == ':' && i + 1 < len && columnName.charAt(i + 1) == ':')
+			{
+				sb.append("::");
+				i = appendCastType(columnName, i + 2, sb);
 				continue;
 			}
 			if (c == '(')
@@ -1332,7 +1355,8 @@ class Restriction  implements Serializable
 				boolean preserve = hasQualifierBefore(columnName, i)
 						|| next == '(' || next == '.'
 						|| !castTypeDepths.isEmpty()
-						|| isSqlKeyword(token);
+						|| isSqlKeyword(token)
+						|| (next == '\'' && isTypedLiteralIntroducer(token));
 				if (extractFieldDepth == parenDepth && expectExtractField)
 				{
 					preserve = true;
@@ -1355,6 +1379,164 @@ class Restriction  implements Serializable
 			i++;
 		}
 		return sb.toString();
+	}
+
+	private static int appendCastType (String text, int start, StringBuilder sb)
+	{
+		int end = scanCastTypeEnd(text, start);
+		sb.append(text, start, end);
+		return end;
+	}
+
+	private static int scanCastTypeEnd (String text, int start)
+	{
+		int len = text.length();
+		int i = skipWhitespace(text, start);
+		if (i >= len)
+			return i;
+		int typeEnd = scanTypeIdentifierEnd(text, i);
+		if (typeEnd == i)
+			return start;
+		i = typeEnd;
+		while (i < len)
+		{
+			int k = skipWhitespace(text, i);
+			if (k >= len)
+				return i;
+			char next = text.charAt(k);
+			if (next == '.')
+			{
+				int nextStart = skipWhitespace(text, k + 1);
+				int nextEnd = scanTypeIdentifierEnd(text, nextStart);
+				if (nextEnd == nextStart)
+					return i;
+				i = nextEnd;
+				continue;
+			}
+			if (next == '(')
+			{
+				i = scanTypeModifierEnd(text, k);
+				continue;
+			}
+			if (next == '[')
+			{
+				i = scanTypeArrayEnd(text, k);
+				continue;
+			}
+			if (next == '"' || Character.isLetter(next) || next == '_')
+			{
+				int wordEnd = scanTypeIdentifierEnd(text, k);
+				String word = text.substring(k, wordEnd);
+				if (word.startsWith("\"") && word.endsWith("\"") && word.length() >= 2)
+					word = word.substring(1, word.length() - 1);
+				if (!isCastTypeContinuation(word))
+					return i;
+				i = wordEnd;
+				continue;
+			}
+			return i;
+		}
+		return i;
+	}
+
+	private static int scanTypeIdentifierEnd (String text, int start)
+	{
+		int len = text.length();
+		if (start >= len)
+			return start;
+		char first = text.charAt(start);
+		if (first == '"')
+			return scanQuoted(text, start, '"');
+		if (!Character.isLetter(first) && first != '_')
+			return start;
+		int j = start + 1;
+		while (j < len && (Character.isLetterOrDigit(text.charAt(j))
+				|| text.charAt(j) == '_' || text.charAt(j) == '$'))
+			j++;
+		return j;
+	}
+
+	private static int scanTypeModifierEnd (String text, int start)
+	{
+		int len = text.length();
+		int depth = 0;
+		int i = start;
+		while (i < len)
+		{
+			char c = text.charAt(i);
+			if (c == '(')
+				depth++;
+			else if (c == ')')
+			{
+				depth--;
+				if (depth == 0)
+					return i + 1;
+			}
+			i++;
+		}
+		return i;
+	}
+
+	private static int scanTypeArrayEnd (String text, int start)
+	{
+		int len = text.length();
+		int i = start + 1;
+		while (i < len && text.charAt(i) != ']')
+			i++;
+		return i < len ? i + 1 : i;
+	}
+
+	private static int scanBlockComment (String text, int start)
+	{
+		int len = text.length();
+		int depth = 1;
+		int i = start + 2;
+		while (i < len && depth > 0)
+		{
+			if (i + 1 < len && text.charAt(i) == '/' && text.charAt(i + 1) == '*')
+			{
+				depth++;
+				i += 2;
+			}
+			else if (i + 1 < len && text.charAt(i) == '*' && text.charAt(i + 1) == '/')
+			{
+				depth--;
+				i += 2;
+			}
+			else
+				i++;
+		}
+		return i;
+	}
+
+	private static boolean isCastTypeContinuation (String token)
+	{
+		switch (token.toUpperCase(Locale.ROOT))
+		{
+			case "CHARACTER": case "CHAR": case "DAY": case "HOUR":
+			case "MINUTE": case "MONTH": case "NATIONAL": case "PRECISION":
+			case "SECOND": case "TIME": case "TO": case "VARYING":
+			case "WITH": case "WITHOUT": case "YEAR": case "ZONE":
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	private static boolean isTypedLiteralIntroducer (String token)
+	{
+		switch (token.toUpperCase(Locale.ROOT))
+		{
+			case "BIGINT": case "BIT": case "BOOLEAN": case "BOX": case "BYTEA":
+			case "CHAR": case "CHARACTER": case "CIDR": case "DATE": case "DECIMAL":
+			case "DOUBLE": case "INET": case "INT": case "INTEGER": case "INTERVAL":
+			case "JSON": case "JSONB": case "MACADDR": case "MONEY": case "NUMERIC":
+			case "REAL": case "SMALLINT": case "TEXT": case "TIME": case "TIMESTAMP":
+			case "TIMESTAMPTZ": case "TIMETZ": case "UUID": case "VARCHAR": case "XML":
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	private static int scanQuoted (String text, int start, char quote)
