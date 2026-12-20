@@ -1628,70 +1628,35 @@ class Restriction  implements Serializable
 
 	private static int skipTriviaBefore (String text, int start)
 	{
-		int i = start - 1;
-		while (i >= 0)
-		{
-			char c = text.charAt(i);
-			if (Character.isWhitespace(c))
-			{
-				i--;
-				continue;
-			}
-			if (i >= 1 && c == '/' && text.charAt(i - 1) == '*')
-			{
-				int depth = 1;
-				i -= 2;
-				while (i >= 1 && depth > 0)
-				{
-					if (text.charAt(i) == '/' && text.charAt(i - 1) == '*')
-					{
-						depth++;
-						i -= 2;
-					}
-					else if (text.charAt(i) == '*' && text.charAt(i - 1) == '/')
-					{
-						depth--;
-						i -= 2;
-					}
-					else
-						i--;
-				}
-				continue;
-			}
-			int lineStart = i;
-			while (lineStart > 0 && text.charAt(lineStart - 1) != '\n' && text.charAt(lineStart - 1) != '\r')
-				lineStart--;
-			int commentStart = findLineCommentStart(text, lineStart, i + 1);
-			if (commentStart >= 0)
-			{
-				i = commentStart - 1;
-				continue;
-			}
-			return i;
-		}
-		return i;
-	}
-
-	private static int findLineCommentStart (String text, int lineStart, int lineEnd)
-	{
-		for (int i = lineStart; i < lineEnd; )
+		int lastSignificant = -1;
+		int len = Math.min(start, text.length());
+		int i = 0;
+		while (i < len)
 		{
 			char c = text.charAt(i);
 			if (c == '\'' || c == '"')
 			{
+				lastSignificant = i;
 				i = scanQuoted(text, i, c);
 				continue;
 			}
-			if (c == '/' && i + 1 < lineEnd && text.charAt(i + 1) == '*')
+			if (c == '/' && i + 1 < len && text.charAt(i + 1) == '*')
 			{
 				i = scanBlockComment(text, i);
 				continue;
 			}
-			if (c == '-' && i + 1 < lineEnd && text.charAt(i + 1) == '-')
-				return i;
+			if (c == '-' && i + 1 < len && text.charAt(i + 1) == '-')
+			{
+				i += 2;
+				while (i < len && text.charAt(i) != '\n' && text.charAt(i) != '\r')
+					i++;
+				continue;
+			}
+			if (!Character.isWhitespace(c))
+				lastSignificant = i;
 			i++;
 		}
-		return -1;
+		return lastSignificant;
 	}
 
 	private static int consumeNumber (String text, int start)

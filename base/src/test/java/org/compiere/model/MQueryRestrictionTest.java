@@ -187,6 +187,17 @@ class MQueryRestrictionTest
 	}
 
 	@Test
+	void preservesQualifiersAcrossLineBreaksInsideBlockComments()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("LOWER(/*\n--*/ C_BPartner.Name)", "=", Integer.valueOf(1));
+		assertEquals("(LOWER(/*\n--*/ C_BPartner.Name)=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("LOWER(/*\n--*/ C_BPartner.\"name\")", "=", Integer.valueOf(1));
+		assertEquals("(LOWER(/*\n--*/ C_BPartner.\"name\")=1)", query.getWhereClause(true));
+	}
+
+	@Test
 	void skipsCommentsWhenScanningCastTypeModifiers()
 	{
 		MQuery query = new MQuery("C_Invoice");
