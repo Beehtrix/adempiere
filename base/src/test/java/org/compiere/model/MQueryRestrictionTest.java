@@ -204,4 +204,27 @@ class MQueryRestrictionTest
 		query.addRestriction("COALESCE(GrandTotal::numeric(/* ( */10,2), TaxAmt)", "=", Integer.valueOf(1));
 		assertEquals("(COALESCE(C_Invoice.GrandTotal::numeric(/* ( */10,2), C_Invoice.TaxAmt)=1)", query.getWhereClause(true));
 	}
+
+	@Test
+	void preservesCollateAndTimeZoneClauses()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("Name COLLATE \"C\"", "=", Integer.valueOf(1));
+		assertEquals("(C_BPartner.Name COLLATE \"C\"=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("COALESCE(Name,'') COLLATE \"C\"", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_BPartner.Name,'') COLLATE \"C\"=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("COALESCE(Name,'') COLLATE pg_catalog.\"C\"", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_BPartner.Name,'') COLLATE pg_catalog.\"C\"=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("Created AT TIME ZONE 'UTC'", "=", Integer.valueOf(1));
+		assertEquals("(C_BPartner.Created AT TIME ZONE 'UTC'=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("Created AT TIME ZONE 'UTC' || Name", "=", Integer.valueOf(1));
+		assertEquals("(C_BPartner.Created AT TIME ZONE 'UTC' || C_BPartner.Name=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("Zone", "=", Integer.valueOf(1));
+		assertEquals("(C_BPartner.Zone=1)", query.getWhereClause(true));
+	}
 }

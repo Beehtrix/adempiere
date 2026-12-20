@@ -1263,6 +1263,8 @@ class Restriction  implements Serializable
 		String pendingFunction = null;
 		int extractFieldDepth = -1;
 		boolean expectExtractField = false;
+		boolean expectCollationName = false;
+		int atTimeZoneState = 0;
 		for (int i = 0; i < len; )
 		{
 			char c = columnName.charAt(i);
@@ -1289,10 +1291,13 @@ class Restriction  implements Serializable
 				{
 					int k = skipWhitespaceAndComments(columnName, j);
 					char next = k < len ? columnName.charAt(k) : '\0';
+					boolean preserveName = expectCollationName || atTimeZoneState == 3;
 					if (!hasQualifierBefore(columnName, i) && next != '.' && next != '('
-							&& castTypeDepths.isEmpty())
+							&& castTypeDepths.isEmpty() && !preserveName)
 						sb.append(tableName).append('.');
 				}
+				expectCollationName = false;
+				atTimeZoneState = 0;
 				sb.append(columnName, i, j);
 				i = j;
 				continue;
@@ -1305,6 +1310,8 @@ class Restriction  implements Serializable
 			}
 			if (c == '(')
 			{
+				expectCollationName = false;
+				atTimeZoneState = 0;
 				parenDepth++;
 				if ("CAST".equals(pendingFunction))
 					castDepths.push(parenDepth);
@@ -1320,6 +1327,8 @@ class Restriction  implements Serializable
 			}
 			if (c == ')')
 			{
+				expectCollationName = false;
+				atTimeZoneState = 0;
 				if (!castDepths.isEmpty() && castDepths.peek() == parenDepth)
 					castDepths.pop();
 				if (!castTypeDepths.isEmpty() && castTypeDepths.peek() == parenDepth)
@@ -1336,6 +1345,8 @@ class Restriction  implements Serializable
 			}
 			if (Character.isDigit(c))
 			{
+				expectCollationName = false;
+				atTimeZoneState = 0;
 				int j = consumeNumber(columnName, i);
 				sb.append(columnName, i, j);
 				i = j;
@@ -1350,9 +1361,40 @@ class Restriction  implements Serializable
 				String token = columnName.substring(i, j);
 				if ("SELECT".equalsIgnoreCase(token))
 					return columnName;
+				boolean qualifiedBefore = hasQualifierBefore(columnName, i);
+				boolean atTimeZoneKeyword = false;
+				if (atTimeZoneState == 1 && "TIME".equalsIgnoreCase(token))
+				{
+					atTimeZoneKeyword = true;
+					atTimeZoneState = 2;
+				}
+				else if (atTimeZoneState == 2 && "ZONE".equalsIgnoreCase(token))
+				{
+					atTimeZoneKeyword = true;
+					atTimeZoneState = 3;
+				}
+				else if (atTimeZoneState == 3)
+				{
+					atTimeZoneKeyword = true;
+					atTimeZoneState = 0;
+				}
+				else if (atTimeZoneState != 0)
+					atTimeZoneState = 0;
+				boolean collateKeyword = !qualifiedBefore && "COLLATE".equalsIgnoreCase(token);
+				boolean collationName = expectCollationName;
+				expectCollationName = false;
+				boolean atKeyword = !qualifiedBefore && "AT".equalsIgnoreCase(token) && atTimeZoneState == 0;
+				if (collateKeyword)
+					expectCollationName = true;
+				if (atKeyword)
+					atTimeZoneState = 1;
 				int k = skipWhitespaceAndComments(columnName, j);
 				char next = k < len ? columnName.charAt(k) : '\0';
-				boolean preserve = hasQualifierBefore(columnName, i)
+				boolean preserve = atTimeZoneKeyword
+						|| atKeyword
+						|| collateKeyword
+						|| collationName
+						|| qualifiedBefore
 						|| next == '(' || next == '.'
 						|| !castTypeDepths.isEmpty()
 						|| isSqlKeyword(token)
@@ -1374,7 +1416,11 @@ class Restriction  implements Serializable
 				continue;
 			}
 			if (!Character.isWhitespace(c))
+			{
 				pendingFunction = null;
+				expectCollationName = false;
+				atTimeZoneState = 0;
+			}
 			sb.append(c);
 			i++;
 		}
