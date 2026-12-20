@@ -157,4 +157,40 @@ class MQueryRestrictionTest
 		query.addRestriction("DateInvoiced::timestamp with time zone", "=", Integer.valueOf(1));
 		assertEquals("(C_Invoice.DateInvoiced::timestamp with time zone=1)", query.getWhereClause(true));
 	}
+
+	@Test
+	void treatsCommentsAsWhitespaceDuringTokenClassification()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("LOWER(C_BPartner./*note*/Name)", "=", Integer.valueOf(1));
+		assertEquals("(LOWER(C_BPartner./*note*/Name)=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("LOWER(C_BPartner. -- note\nName)", "=", Integer.valueOf(1));
+		assertEquals("(LOWER(C_BPartner. -- note\nName)=1)", query.getWhereClause(true));
+		query = new MQuery("C_Invoice");
+		query.addRestriction("COALESCE(DateInvoiced, DATE /*note*/ '2020-01-01')", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_Invoice.DateInvoiced, DATE /*note*/ '2020-01-01')=1)", query.getWhereClause(true));
+		query = new MQuery("C_Invoice");
+		query.addRestriction("GrandTotal::double /*note*/ precision + TaxAmt", "=", Integer.valueOf(1));
+		assertEquals("(C_Invoice.GrandTotal::double /*note*/ precision + C_Invoice.TaxAmt=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("CAST /*note*/ (C_BPartner.AD_User_ID AS integer)", "=", Integer.valueOf(1));
+		assertEquals("(CAST /*note*/ (C_BPartner.AD_User_ID AS integer)=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesEscapedQuotesInEStrings()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("E'it\\'s' || Name", "=", Integer.valueOf(1));
+		assertEquals("(E'it\\'s' || C_BPartner.Name=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void skipsCommentsWhenScanningCastTypeModifiers()
+	{
+		MQuery query = new MQuery("C_Invoice");
+		query.addRestriction("COALESCE(GrandTotal::numeric(/* ( */10,2), TaxAmt)", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_Invoice.GrandTotal::numeric(/* ( */10,2), C_Invoice.TaxAmt)=1)", query.getWhereClause(true));
+	}
 }

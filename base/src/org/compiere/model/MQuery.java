@@ -1287,7 +1287,7 @@ class Restriction  implements Serializable
 				int j = scanQuoted(columnName, i, c);
 				if (c == '"')
 				{
-					int k = skipWhitespace(columnName, j);
+					int k = skipWhitespaceAndComments(columnName, j);
 					char next = k < len ? columnName.charAt(k) : '\0';
 					if (!hasQualifierBefore(columnName, i) && next != '.' && next != '('
 							&& castTypeDepths.isEmpty())
@@ -1350,7 +1350,7 @@ class Restriction  implements Serializable
 				String token = columnName.substring(i, j);
 				if ("SELECT".equalsIgnoreCase(token))
 					return columnName;
-				int k = skipWhitespace(columnName, j);
+				int k = skipWhitespaceAndComments(columnName, j);
 				char next = k < len ? columnName.charAt(k) : '\0';
 				boolean preserve = hasQualifierBefore(columnName, i)
 						|| next == '(' || next == '.'
@@ -1391,7 +1391,7 @@ class Restriction  implements Serializable
 	private static int scanCastTypeEnd (String text, int start)
 	{
 		int len = text.length();
-		int i = skipWhitespace(text, start);
+		int i = skipWhitespaceAndComments(text, start);
 		if (i >= len)
 			return i;
 		int typeEnd = scanTypeIdentifierEnd(text, i);
@@ -1400,13 +1400,13 @@ class Restriction  implements Serializable
 		i = typeEnd;
 		while (i < len)
 		{
-			int k = skipWhitespace(text, i);
+			int k = skipWhitespaceAndComments(text, i);
 			if (k >= len)
 				return i;
 			char next = text.charAt(k);
 			if (next == '.')
 			{
-				int nextStart = skipWhitespace(text, k + 1);
+				int nextStart = skipWhitespaceAndComments(text, k + 1);
 				int nextEnd = scanTypeIdentifierEnd(text, nextStart);
 				if (nextEnd == nextStart)
 					return i;
@@ -1464,6 +1464,18 @@ class Restriction  implements Serializable
 		while (i < len)
 		{
 			char c = text.charAt(i);
+			if (c == '/' && i + 1 < len && text.charAt(i + 1) == '*')
+			{
+				i = scanBlockComment(text, i);
+				continue;
+			}
+			if (c == '-' && i + 1 < len && text.charAt(i + 1) == '-')
+			{
+				i += 2;
+				while (i < len && text.charAt(i) != '\n' && text.charAt(i) != '\r')
+					i++;
+				continue;
+			}
 			if (c == '(')
 				depth++;
 			else if (c == ')')
@@ -1533,6 +1545,7 @@ class Restriction  implements Serializable
 			case "JSON": case "JSONB": case "MACADDR": case "MONEY": case "NUMERIC":
 			case "REAL": case "SMALLINT": case "TEXT": case "TIME": case "TIMESTAMP":
 			case "TIMESTAMPTZ": case "TIMETZ": case "UUID": case "VARCHAR": case "XML":
+			case "E":
 				return true;
 			default:
 				return false;
@@ -1542,9 +1555,15 @@ class Restriction  implements Serializable
 	private static int scanQuoted (String text, int start, char quote)
 	{
 		int len = text.length();
+		boolean backslashEscapes = quote == '\'' && hasEscapeStringPrefix(text, start);
 		int j = start + 1;
 		while (j < len)
 		{
+			if (backslashEscapes && text.charAt(j) == '\\' && j + 1 < len)
+			{
+				j += 2;
+				continue;
+			}
 			if (text.charAt(j) == quote)
 			{
 				if (j + 1 < len && text.charAt(j + 1) == quote)
@@ -1559,23 +1578,120 @@ class Restriction  implements Serializable
 		return j;
 	}
 
-	private static int skipWhitespace (String text, int start)
+	private static boolean hasEscapeStringPrefix (String text, int start)
+	{
+		if (start == 0)
+			return false;
+		char prefix = text.charAt(start - 1);
+		if ((prefix != 'E' && prefix != 'e') || start < 2)
+			return prefix == 'E' || prefix == 'e';
+		char before = text.charAt(start - 2);
+		return !Character.isLetterOrDigit(before) && before != '_' && before != '$';
+	}
+
+	private static int skipWhitespaceAndComments (String text, int start)
 	{
 		int len = text.length();
 		int i = start;
-		while (i < len && Character.isWhitespace(text.charAt(i)))
-			i++;
+		while (i < len)
+		{
+			char c = text.charAt(i);
+			if (Character.isWhitespace(c))
+			{
+				i++;
+				continue;
+			}
+			if (c == '/' && i + 1 < len && text.charAt(i + 1) == '*')
+			{
+				i = scanBlockComment(text, i);
+				continue;
+			}
+			if (c == '-' && i + 1 < len && text.charAt(i + 1) == '-')
+			{
+				i += 2;
+				while (i < len && text.charAt(i) != '\n' && text.charAt(i) != '\r')
+					i++;
+				continue;
+			}
+			break;
+		}
 		return i;
 	}
 
 	private static boolean hasQualifierBefore (String text, int start)
 	{
-		int i = start - 1;
-		while (i >= 0 && Character.isWhitespace(text.charAt(i)))
-			i--;
+		int i = skipTriviaBefore(text, start);
 		if (i >= 0 && text.charAt(i) == '.')
 			return true;
 		return i > 0 && text.charAt(i) == ':' && text.charAt(i - 1) == ':';
+	}
+
+	private static int skipTriviaBefore (String text, int start)
+	{
+		int i = start - 1;
+		while (i >= 0)
+		{
+			char c = text.charAt(i);
+			if (Character.isWhitespace(c))
+			{
+				i--;
+				continue;
+			}
+			if (i >= 1 && c == '/' && text.charAt(i - 1) == '*')
+			{
+				int depth = 1;
+				i -= 2;
+				while (i >= 1 && depth > 0)
+				{
+					if (text.charAt(i) == '/' && text.charAt(i - 1) == '*')
+					{
+						depth++;
+						i -= 2;
+					}
+					else if (text.charAt(i) == '*' && text.charAt(i - 1) == '/')
+					{
+						depth--;
+						i -= 2;
+					}
+					else
+						i--;
+				}
+				continue;
+			}
+			int lineStart = i;
+			while (lineStart > 0 && text.charAt(lineStart - 1) != '\n' && text.charAt(lineStart - 1) != '\r')
+				lineStart--;
+			int commentStart = findLineCommentStart(text, lineStart, i + 1);
+			if (commentStart >= 0)
+			{
+				i = commentStart - 1;
+				continue;
+			}
+			return i;
+		}
+		return i;
+	}
+
+	private static int findLineCommentStart (String text, int lineStart, int lineEnd)
+	{
+		for (int i = lineStart; i < lineEnd; )
+		{
+			char c = text.charAt(i);
+			if (c == '\'' || c == '"')
+			{
+				i = scanQuoted(text, i, c);
+				continue;
+			}
+			if (c == '/' && i + 1 < lineEnd && text.charAt(i + 1) == '*')
+			{
+				i = scanBlockComment(text, i);
+				continue;
+			}
+			if (c == '-' && i + 1 < lineEnd && text.charAt(i + 1) == '-')
+				return i;
+			i++;
+		}
+		return -1;
 	}
 
 	private static int consumeNumber (String text, int start)
