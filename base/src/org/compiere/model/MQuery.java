@@ -21,7 +21,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.logging.Level;
 
@@ -1255,26 +1257,63 @@ class Restriction  implements Serializable
 	{
 		StringBuilder sb = new StringBuilder(columnName.length() + 16);
 		int len = columnName.length();
+		ArrayDeque<Integer> castDepths = new ArrayDeque<>();
+		ArrayDeque<Integer> castTypeDepths = new ArrayDeque<>();
+		int parenDepth = 0;
+		String pendingFunction = null;
+		int extractFieldDepth = -1;
+		boolean expectExtractField = false;
 		for (int i = 0; i < len; )
 		{
 			char c = columnName.charAt(i);
-			if (c == '\'')
+			if (c == '\'' || c == '"')
 			{
-				int j = i + 1;
-				while (j < len)
+				int j = scanQuoted(columnName, i, c);
+				if (c == '"')
 				{
-					if (columnName.charAt(j) == '\'')
-					{
-						if (j + 1 < len && columnName.charAt(j + 1) == '\'')
-						{
-							j += 2;
-							continue;
-						}
-						j++;
-						break;
-					}
-					j++;
+					int k = skipWhitespace(columnName, j);
+					char next = k < len ? columnName.charAt(k) : '\0';
+					if (!hasQualifierBefore(columnName, i) && next != '.' && next != '(')
+						sb.append(tableName).append('.');
 				}
+				sb.append(columnName, i, j);
+				i = j;
+				continue;
+			}
+			if (c == '(')
+			{
+				parenDepth++;
+				if ("CAST".equals(pendingFunction))
+					castDepths.push(parenDepth);
+				else if ("EXTRACT".equals(pendingFunction))
+				{
+					extractFieldDepth = parenDepth;
+					expectExtractField = true;
+				}
+				pendingFunction = null;
+				sb.append(c);
+				i++;
+				continue;
+			}
+			if (c == ')')
+			{
+				if (!castDepths.isEmpty() && castDepths.peek() == parenDepth)
+					castDepths.pop();
+				if (!castTypeDepths.isEmpty() && castTypeDepths.peek() == parenDepth)
+					castTypeDepths.pop();
+				if (extractFieldDepth == parenDepth)
+				{
+					extractFieldDepth = -1;
+					expectExtractField = false;
+				}
+				parenDepth--;
+				sb.append(c);
+				i++;
+				continue;
+			}
+			if (Character.isDigit(c))
+			{
+				int j = consumeNumber(columnName, i);
 				sb.append(columnName, i, j);
 				i = j;
 				continue;
@@ -1286,30 +1325,107 @@ class Restriction  implements Serializable
 						|| columnName.charAt(j) == '_' || columnName.charAt(j) == '$'))
 					j++;
 				String token = columnName.substring(i, j);
-				int k = j;
-				while (k < len && Character.isWhitespace(columnName.charAt(k)))
-					k++;
-				char prev = i > 0 ? columnName.charAt(i - 1) : '\0';
+				if ("SELECT".equalsIgnoreCase(token))
+					return columnName;
+				int k = skipWhitespace(columnName, j);
 				char next = k < len ? columnName.charAt(k) : '\0';
-				boolean qualified = prev == '.'
-						|| (i > 1 && columnName.charAt(i - 1) == ':' && columnName.charAt(i - 2) == ':');
-				boolean functionOrQualifier = next == '(' || next == '.';
-				if (qualified || functionOrQualifier || isSqlKeyword(token))
+				boolean preserve = hasQualifierBefore(columnName, i)
+						|| next == '(' || next == '.'
+						|| !castTypeDepths.isEmpty()
+						|| isSqlKeyword(token);
+				if (extractFieldDepth == parenDepth && expectExtractField)
+				{
+					preserve = true;
+					expectExtractField = false;
+				}
+				if ("AS".equalsIgnoreCase(token) && !castDepths.isEmpty() && parenDepth == castDepths.peek())
+					castTypeDepths.push(parenDepth);
+				if (preserve)
 					sb.append(token);
 				else
 					sb.append(tableName).append('.').append(token);
+				if (next == '(' && ("CAST".equalsIgnoreCase(token) || "EXTRACT".equalsIgnoreCase(token)))
+					pendingFunction = token.toUpperCase(Locale.ROOT);
 				i = j;
 				continue;
 			}
+			if (!Character.isWhitespace(c))
+				pendingFunction = null;
 			sb.append(c);
 			i++;
 		}
 		return sb.toString();
 	}
 
+	private static int scanQuoted (String text, int start, char quote)
+	{
+		int len = text.length();
+		int j = start + 1;
+		while (j < len)
+		{
+			if (text.charAt(j) == quote)
+			{
+				if (j + 1 < len && text.charAt(j + 1) == quote)
+				{
+					j += 2;
+					continue;
+				}
+				return j + 1;
+			}
+			j++;
+		}
+		return j;
+	}
+
+	private static int skipWhitespace (String text, int start)
+	{
+		int len = text.length();
+		int i = start;
+		while (i < len && Character.isWhitespace(text.charAt(i)))
+			i++;
+		return i;
+	}
+
+	private static boolean hasQualifierBefore (String text, int start)
+	{
+		int i = start - 1;
+		while (i >= 0 && Character.isWhitespace(text.charAt(i)))
+			i--;
+		if (i >= 0 && text.charAt(i) == '.')
+			return true;
+		return i > 0 && text.charAt(i) == ':' && text.charAt(i - 1) == ':';
+	}
+
+	private static int consumeNumber (String text, int start)
+	{
+		int len = text.length();
+		int j = start + 1;
+		while (j < len && Character.isDigit(text.charAt(j)))
+			j++;
+		if (j + 1 < len && text.charAt(j) == '.' && Character.isDigit(text.charAt(j + 1)))
+		{
+			j += 2;
+			while (j < len && Character.isDigit(text.charAt(j)))
+				j++;
+		}
+		if (j < len && (text.charAt(j) == 'e' || text.charAt(j) == 'E'))
+		{
+			int k = j + 1;
+			if (k < len && (text.charAt(k) == '+' || text.charAt(k) == '-'))
+				k++;
+			if (k < len && Character.isDigit(text.charAt(k)))
+			{
+				j = k + 1;
+				while (j < len && Character.isDigit(text.charAt(j)))
+					j++;
+			}
+		}
+		return j;
+	}
+
 	private static boolean isSqlKeyword (String token)
 	{
-		switch (token.toUpperCase())
+		switch (token.toUpperCase(Locale.ROOT))
 		{
 			case "ALL": case "AND": case "ANY": case "AS": case "ASC":
 			case "BETWEEN": case "CASE": case "CURRENT_DATE": case "CURRENT_TIME":

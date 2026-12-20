@@ -2,6 +2,8 @@ package org.compiere.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.Locale;
+
 import org.junit.jupiter.api.Test;
 
 class MQueryRestrictionTest
@@ -28,5 +30,87 @@ class MQueryRestrictionTest
 		MQuery query = new MQuery("C_BPartner");
 		query.addRestriction("COALESCE(C_BPartner.Name,'Name') || ' ' || COALESCE(Name2,' ')", "=", Integer.valueOf(1));
 		assertEquals("(COALESCE(C_BPartner.Name,'Name') || ' ' || COALESCE(C_BPartner.Name2,' ')=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesQualifiedDoubleQuotedIdentifiers()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("LOWER(C_BPartner.\"name\")", "=", Integer.valueOf(1));
+		assertEquals("(LOWER(C_BPartner.\"name\")=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void qualifiesDoubleQuotedIdentifiersWithEscapedQuotes()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("LOWER(\"weird\"\"name\")", "=", Integer.valueOf(1));
+		assertEquals("(LOWER(C_BPartner.\"weird\"\"name\")=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesNumericLiteralsWithExponents()
+	{
+		MQuery query = new MQuery("C_Invoice");
+		query.addRestriction("GrandTotal / 1e3", "=", Integer.valueOf(1));
+		assertEquals("(C_Invoice.GrandTotal / 1e3=1)", query.getWhereClause(true));
+		query = new MQuery("C_Invoice");
+		query.addRestriction("GrandTotal * 1.5e-2", "=", Integer.valueOf(1));
+		assertEquals("(C_Invoice.GrandTotal * 1.5e-2=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesQualifiersSeparatedByWhitespace()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("COALESCE(C_BPartner. Name,'')", "=", Integer.valueOf(1));
+		assertEquals("(COALESCE(C_BPartner. Name,'')=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("C_BPartner.AD_User_ID:: integer", "=", Integer.valueOf(1));
+		assertEquals("(C_BPartner.AD_User_ID:: integer=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void preservesCastTargetType()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("CAST(C_BPartner.AD_User_ID AS integer)", "=", Integer.valueOf(1));
+		assertEquals("(CAST(C_BPartner.AD_User_ID AS integer)=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void leavesSubqueryExpressionUnchanged()
+	{
+		MQuery query = new MQuery("M_MovementLine");
+		query.addRestriction("(SELECT Value FROM M_Product p WHERE p.M_Product_ID=M_MovementLine.M_Product_ID)", "=", Integer.valueOf(1));
+		assertEquals("((SELECT Value FROM M_Product p WHERE p.M_Product_ID=M_MovementLine.M_Product_ID)=1)", query.getWhereClause(true));
+	}
+
+	@Test
+	void usesRootLocaleForKeywords()
+	{
+		Locale previous = Locale.getDefault();
+		try
+		{
+			Locale.setDefault(new Locale("tr", "TR"));
+			MQuery query = new MQuery("C_BPartner");
+			query.addRestriction("Name like 'A%'", "=", Integer.valueOf(1));
+			assertEquals("(C_BPartner.Name like 'A%'=1)", query.getWhereClause(true));
+		}
+		finally
+		{
+			Locale.setDefault(previous);
+		}
+	}
+
+	@Test
+	void preservesExtractField()
+	{
+		MQuery query = new MQuery("C_BPartner");
+		query.addRestriction("EXTRACT(YEAR FROM C_BPartner.Created)", "=", Integer.valueOf(1));
+		assertEquals("(EXTRACT(YEAR FROM C_BPartner.Created)=1)", query.getWhereClause(true));
+		query = new MQuery("C_BPartner");
+		query.addRestriction("EXTRACT(MONTH FROM Name)", "=", Integer.valueOf(1));
+		assertEquals("(EXTRACT(MONTH FROM C_BPartner.Name)=1)", query.getWhereClause(true));
 	}
 }
